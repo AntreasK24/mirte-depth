@@ -1,0 +1,15 @@
+wrist_depth:
+  ros__parameters:
+    image_topic: /gripper_camera/image_raw/compressed
+    camera_info_topic: /gripper_camera/camera_info
+    frame_id: gripper_camera_link
+    fx_px: 764.6                # set this if the gripper cam has no calibrated camera_info
+    model_path: ~/models/wristdepth/onnx/model_fp16.onnx
+    providers: [CUDAExecutionProvider, CPUExecutionProvider]
+    backend: wristdepth
+    da_model_id: depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf
+    da_input_hw: [364, 476]
+    yolo_model: ~/models/yolo26/yolo26s-depth.pt
+    yolo_imgsz: 768
+    yolo_device: "0"
+    yolo_half: true
