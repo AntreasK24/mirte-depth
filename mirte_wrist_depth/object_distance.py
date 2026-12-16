@@ -4,6 +4,7 @@
   ros2 run mirte_wrist_depth object_distance --ros-args -p classes:="['red mug']"
   ros2 param set /object_distance classes "['tennis ball']"      # change prompts while running
 
+Intrinsics come from /wrist_depth/camera_info (the depth node's config/params.yaml).
 Detection runs on the RGB frame the depth map was computed from (matched by stamp), so box and
 depth line up even though depth lags. Depth = median over a patch (patch_frac of the box) at the
 box centre. The window shows every box with its distance; the best one is green and also goes
@@ -22,7 +23,7 @@ from geometry_msgs.msg import PointStamped
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import CompressedImage, Image
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 from std_msgs.msg import Float32
 
 from mirte_wrist_depth.detector import Detector
@@ -45,13 +46,12 @@ class ObjectDistance(Node):
         P = lambda name, default: self.declare_parameter(name, default).value  # noqa: E731
         image_topic = P("image_topic", "/gripper_camera/image_raw/compressed")
         depth_topic = P("depth_topic", "/wrist_depth/depth")
+        self.info_topic = info_topic = P("camera_info_topic", "/wrist_depth/camera_info")
         classes = list(P("classes", ["cup"]))
         model = P("model", "google/owlvit-base-patch32")     # or google/owlv2-base-patch16-ensemble (t-funs3d)
         threshold = P("threshold", 0.15)
         self.patch_frac = P("patch_frac", 0.2)
-        # gripper camera intrinsics (~/demo_ws/gripper_cam_calibration/ost.yaml) at calib_width
-        self.intr = (P("fx", 764.6), P("fy", 759.4), P("cx", 291.3), P("cy", 209.8))
-        self.calib_width = P("calib_width", 640)
+        self.info = None                          # depth node's camera_info: intrinsics
 
         self.get_logger().info(f"loading {model} ...")
         self.detector = Detector(model, classes, threshold)
@@ -65,6 +65,7 @@ class ObjectDistance(Node):
 
         self.create_subscription(CompressedImage, image_topic, self.on_rgb, qos_profile_sensor_data)
         self.create_subscription(Image, depth_topic, self.on_depth, 1)
+        self.create_subscription(CameraInfo, info_topic, self.on_info, 1)
         self.pub_point = self.create_publisher(PointStamped, "~/point", 1)
         self.pub_dist = self.create_publisher(Float32, "~/distance", 1)
 
@@ -89,6 +90,9 @@ class ObjectDistance(Node):
             while len(self.rgb) > 60:
                 self.rgb.popitem(last=False)
 
+    def on_info(self, msg):
+        self.info = msg
+
     def on_depth(self, msg):
         depth = self.bridge.imgmsg_to_cv2(msg, "32FC1")
         with self.lock:
@@ -101,7 +105,8 @@ class ObjectDistance(Node):
 
     # --- geometry ---
     def measure(self, depth, box):
-        """Box -> (u, v, patch, Z, (X, Y, Z), range) or None. Metres, camera optical axes."""
+        """Box -> (u, v, patch, Z, (X, Y, Z), range) or None. Metres, camera optical axes.
+        Without camera_info yet, X = Y = 0 and range = Z."""
         h, w = depth.shape
         x1, y1, x2, y2 = box
         u, v = (x1 + x2) / 2, (y1 + y2) / 2
@@ -113,9 +118,15 @@ class ObjectDistance(Node):
         if not np.isfinite(win).any():
             return None
         z = float(np.nanmedian(win))
-        s = w / self.calib_width                 # intrinsics at this image size
-        fx, fy, cx, cy = (c * s for c in self.intr)
-        x, y = (u - cx) / fx * z, (v - cy) / fy * z
+        info = self.info
+        if info is None or info.k[0] <= 0:
+            self.get_logger().warn(f"no camera_info on {self.info_topic}: range = Z",
+                                   throttle_duration_sec=5.0)
+            x = y = 0.0
+        else:
+            sx, sy = w / info.width, h / info.height  # intrinsics at this image size
+            fx, cx, fy, cy = info.k[0] * sx, info.k[2] * sx, info.k[4] * sy, info.k[5] * sy
+            x, y = (u - cx) / fx * z, (v - cy) / fy * z
         return dict(uv=(ui, vi), patch=patch, z=z, xyz=(x, y, z), range=math.sqrt(x * x + y * y + z * z))
 
     # --- main loop (GUI thread) ---

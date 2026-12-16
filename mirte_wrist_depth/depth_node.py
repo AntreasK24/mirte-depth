@@ -18,7 +18,10 @@ class WristDepthNode(Node):
         image_topic = p("image_topic", "/gripper_camera/image_raw/compressed").value
         info_topic = p("camera_info_topic", "/gripper_camera/camera_info").value
         self.frame_id = p("frame_id", "gripper_camera_link").value
-        self.fx_param = p("fx_px", 0.0).value          # > 0 overrides camera_info
+        # Gripper camera intrinsics at calib_width; fx_px > 0 overrides camera_info. The node
+        # publishes them as ~/camera_info, which click_depth and object_distance read.
+        self.calib = tuple(float(p(n, 0.0).value) for n in ("fx_px", "fy_px", "cx_px", "cy_px"))
+        self.calib_width = int(p("calib_width", 0).value)
         model_path = os.path.expanduser(p("model_path", "").value)
         hf_repo = p("hf_repo", "christianengel/WristDepth").value
         providers = list(p("providers", ["CUDAExecutionProvider", "CPUExecutionProvider"]).value)
@@ -71,11 +74,17 @@ class WristDepthNode(Node):
             self.latest = msg      # keep only the newest frame
         self.event.set()
 
-    def fx_for(self, width):
-        if self.fx_param > 0:
-            return self.fx_param
+    def intrinsics(self, width, height):
+        """(fx, fy, cx, cy) in pixels at this image size, or None if unknown."""
+        fx, fy, cx, cy = self.calib
+        if fx > 0:
+            s = width / self.calib_width if self.calib_width > 0 else 1.0
+            return (fx * s, (fy or fx) * s,
+                    cx * s if cx > 0 else width / 2, cy * s if cy > 0 else height / 2)
         if self.info is not None and self.info.k[0] > 0:
-            return self.info.k[0] * width / self.info.width
+            sx, sy = width / self.info.width, height / self.info.height
+            k = self.info.k
+            return k[0] * sx, k[4] * sy, k[2] * sx, k[5] * sy
         return None
 
     def worker(self):
@@ -93,7 +102,9 @@ class WristDepthNode(Node):
                 bgr = self.bridge.imgmsg_to_cv2(msg, "bgr8")
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
-            fx = self.fx_for(rgb.shape[1])
+            h, w = rgb.shape[:2]
+            intr = self.intrinsics(w, h)
+            fx = intr[0] if intr is not None else None
             if fx is None and self.model.needs_fx:
                 self.get_logger().warn("no fx: set fx_px or publish camera_info",
                                        throttle_duration_sec=5.0)
@@ -110,21 +121,18 @@ class WristDepthNode(Node):
             out.header.frame_id = self.frame_id    # driver stamps 'default_cam'
             self.pub_depth.publish(out)
 
-            if self.info is not None:
+            if intr is not None:
+                fx, fy, cx, cy = intr
                 info = CameraInfo()
                 info.header = out.header
-                sx = rgb.shape[1] / self.info.width
-                sy = rgb.shape[0] / self.info.height
-                info.width, info.height = rgb.shape[1], rgb.shape[0]
-                k = list(self.info.k)
-                k[0] *= sx; k[2] *= sx; k[4] *= sy; k[5] *= sy
-                info.k = k
-                info.distortion_model = self.info.distortion_model
-                info.d = self.info.d
-                info.r = self.info.r
-                p_ = list(self.info.p)
-                p_[0] *= sx; p_[2] *= sx; p_[5] *= sy; p_[6] *= sy
-                info.p = p_
+                info.width, info.height = w, h
+                info.k = [fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0]
+                info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+                info.p = [fx, 0.0, cx, 0.0, 0.0, fy, cy, 0.0, 0.0, 0.0, 1.0, 0.0]
+                if self.info is not None:
+                    info.distortion_model, info.d = self.info.distortion_model, self.info.d
+                else:
+                    info.distortion_model, info.d = "plumb_bob", [0.0] * 5
                 self.pub_info.publish(info)
 
 

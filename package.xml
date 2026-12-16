@@ -2,8 +2,8 @@
 <package format="3">
   <name>mirte_wrist_depth</name>
   <version>0.1.0</version>
-  <description>Metric depth from the MIRTE wrist RGB camera using WristDepth (Depth Pro 2)</description>
-  <maintainer email="you@example.com">you</maintainer>
+  <description>Metric depth from the MIRTE wrist RGB camera using different depth models</description>
+  <maintainer email="antreaskourris@gmail.com">you</maintainer>
   <license>Apache-2.0</license>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>

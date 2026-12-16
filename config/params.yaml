@@ -3,7 +3,14 @@ wrist_depth:
     image_topic: /gripper_camera/image_raw/compressed
     camera_info_topic: /gripper_camera/camera_info
     frame_id: gripper_camera_link
-    fx_px: 764.6                # set this if the gripper cam has no calibrated camera_info
+    # Gripper camera intrinsics (~/demo_ws/gripper_cam_calibration/ost.yaml) at calib_width,
+    # scaled to the image size. The only copy: published on /wrist_depth/camera_info, which
+    # click_depth and object_distance use. fx_px: 0.0 = take them from camera_info_topic.
+    fx_px: 764.6
+    fy_px: 759.4
+    cx_px: 291.3
+    cy_px: 209.8
+    calib_width: 640
     model_path: ~/models/wristdepth/onnx/model_fp16.onnx
     providers: [CUDAExecutionProvider, CPUExecutionProvider]
     backend: wristdepth
